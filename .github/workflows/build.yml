@@ -1,0 +1,46 @@
+# Test the protocol code, then build an unsigned .ipa on a free GitHub macOS runner.
+# Download the "G2Relay-ipa" artifact and install it with Sideloadly (free Apple ID).
+name: Build
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Protocol tests (bytes must match the PC app)
+        run: swift test
+
+      - name: Make the Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Build for iPhone (unsigned)
+        run: |
+          if ! xcodebuild -project G2Relay.xcodeproj -target G2Relay -configuration Release \
+            -sdk iphoneos CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" build > build.log 2>&1; then
+            grep -E "error:" build.log | sort -u | head -80
+            tail -n 30 build.log
+            exit 1
+          fi
+          grep -E "warning:.*\.swift" build.log | sort -u | head -40 || true
+          test -d build/Release-iphoneos/G2Relay.app
+
+      - name: Package the .ipa
+        run: |
+          mkdir Payload
+          cp -R build/Release-iphoneos/G2Relay.app Payload/
+          zip -qr G2Relay.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: G2Relay-ipa
+          path: G2Relay.ipa
+          retention-days: 30

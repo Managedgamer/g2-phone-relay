@@ -1,0 +1,39 @@
+# XcodeGen recipe for the iPhone app. GitHub Actions turns it into an Xcode
+# project and builds an unsigned .ipa; Sideloadly signs it with a free Apple ID.
+name: G2Relay
+options:
+  deploymentTarget:
+    iOS: "17.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1"
+    CURRENT_PROJECT_VERSION: "1"
+    CODE_SIGNING_ALLOWED: "NO"
+    TARGETED_DEVICE_FAMILY: "1"
+targets:
+  G2Relay:
+    type: application
+    platform: iOS
+    sources:
+      - App
+      - Sources/G2Protocol
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.managedgamer.g2relay
+        PRODUCT_NAME: G2Relay
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: G2 Relay
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UIApplicationSupportsIndirectInputEvents: true
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIBackgroundModes: [bluetooth-central, location]
+        NSBluetoothAlwaysUsageDescription: G2 Relay talks to your Even G2 glasses over Bluetooth.
+        NSLocationWhenInUseUsageDescription: >-
+          Location keeps the relay running while the phone is locked, and gives the HUD local weather.
+        NSLocationAlwaysAndWhenInUseUsageDescription: >-
+          Location keeps the relay running while the phone is locked, and gives the HUD local weather.
