@@ -16,6 +16,8 @@ final class GlassesLink: NSObject, ObservableObject {
     @Published private(set) var armState: [Arm: String] = [.left: "looking", .right: "looking"]
 
     var onFrame: ((Frame) -> Void)?
+    // The mic stream while Even AI listens: raw 205-byte LC3 packets on ...6402.
+    var onAudio: ((Arm, [UInt8]) -> Void)?
     var onArmReady: ((Arm) -> Void)?
     var onArmLost: ((Arm) -> Void)?
     var log: (String) -> Void = { print($0) }
@@ -282,11 +284,16 @@ extension GlassesLink: CBPeripheralDelegate {
         _ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic,
         error: Error?
     ) {
-        guard characteristic.uuid == Self.notifyUUID, let arm = side(of: peripheral),
-            let data = characteristic.value
-        else { return }
-        if let frame = reassemblers[arm]?.feed([UInt8](data)) {
-            onFrame?(frame)
+        guard let arm = side(of: peripheral), let data = characteristic.value else { return }
+        switch characteristic.uuid {
+        case Self.notifyUUID:
+            if let frame = reassemblers[arm]?.feed([UInt8](data)) {
+                onFrame?(frame)
+            }
+        case Self.renderUUID:
+            onAudio?(arm, [UInt8](data))
+        default:
+            break
         }
     }
 

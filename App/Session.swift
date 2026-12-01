@@ -59,6 +59,7 @@ final class Session: ObservableObject {
         weather.log = { [weak self] in self?.log($0) }
         pc.log = { [weak self] in self?.log($0) }
         link.onFrame = { [weak self] in self?.handle($0) }
+        link.onAudio = { [weak self] arm, data in self?.forwardAudio(arm, data) }
         link.onArmReady = { [weak self] in self?.armReady($0) }
         link.onArmLost = { [weak self] in self?.armLost($0) }
         keepAlive.onLocation = { [weak self] in self?.locationChanged($0) }
@@ -313,13 +314,20 @@ final class Session: ObservableObject {
         }
     }
 
+    // The mic, for the PC's voice assistant (apps/assistant.py): passed on as it
+    // comes, about 20 packets a second (4 KB/s) while Even AI listens.
+    private func forwardAudio(_ arm: Arm, _ data: [UInt8]) {
+        guard remote else { return }
+        pc.send(["t": "audio", "arm": arm.rawValue, "p": Data(data).base64EncodedString()])
+    }
+
     // MARK: - The PC (g2/relay.py)
 
     private func stateMessage(_ kind: String) -> [String: Any] {
         [
             "t": kind, "ready": sessionReady,
             "arms": ["L": loggedIn.contains(.left), "R": loggedIn.contains(.right)],
-            "page": display.pageExists, "nav": display.navActive, "version": "0.2",
+            "page": display.pageExists, "nav": display.navActive, "version": "0.4",
         ]
     }
 
