@@ -28,6 +28,8 @@ final class GlassesLink: NSObject, ObservableObject {
         .left: Reassembler(arm: .left), .right: Reassembler(arm: .right),
     ]
     private var sync: UInt8 = 0
+    private var searchTimer: Timer?
+    private var searchRounds = 0
     private let defaults = UserDefaults.standard
 
     override init() {
@@ -85,17 +87,42 @@ final class GlassesLink: NSObject, ObservableObject {
                 adopt(p, as: arm)
             }
         }
-        // 2. Arms already connected to this phone (e.g. by another app).
+        // 2 and 3: arms connected to the phone already, then a scan; repeated until both
+        // are found (2026-12-01: one scan found only the left arm and never the right).
+        searchForMissingArms()
+        if peripherals.count < 2 {
+            log("Scanning for the glasses...")
+            searchTimer?.invalidate()
+            searchTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+                self?.searchForMissingArms()
+            }
+        }
+    }
+
+    private func searchForMissingArms() {
+        guard central.state == .poweredOn else { return }
+        guard peripherals.count < 2 else {
+            searchTimer?.invalidate()
+            searchTimer = nil
+            central.stopScan()
+            return
+        }
+        // Arms already connected to this phone (by iOS or another app) don't advertise.
         if let service = defaults.string(forKey: "g2.service") {
             for p in central.retrieveConnectedPeripherals(withServices: [CBUUID(string: service)]) {
                 if let arm = Self.arm(for: p.name), peripherals[arm] == nil { adopt(p, as: arm) }
             }
         }
-        // 3. Otherwise scan (only works while the app is on screen).
-        if peripherals.count < 2 {
-            log("Scanning for the glasses...")
-            central.scanForPeripherals(withServices: nil, options: nil)
+        guard peripherals.count < 2 else { return }
+        searchRounds += 1
+        if searchRounds % 3 == 0 {
+            let missing = Arm.allCases.filter { peripherals[$0] == nil }
+            log("Still looking for the \(missing.map { $0 == .left ? "left" : "right" }.joined(separator: " and ")) arm")
         }
+        // Restart the scan so devices seen earlier without a name get reported again.
+        central.stopScan()
+        central.scanForPeripherals(
+            withServices: nil, options: [CBCentralManagerScanOptionAllowDuplicatesKey: true])
     }
 
     static func arm(for name: String?) -> Arm? {
@@ -112,7 +139,11 @@ final class GlassesLink: NSObject, ObservableObject {
         setState(arm, "connecting")
         log("Connecting to \(arm == .left ? "left" : "right") arm (\(peripheral.name ?? "?"))")
         central.connect(peripheral, options: nil)
-        if peripherals.count == 2 { central.stopScan() }
+        if peripherals.count == 2 {
+            central.stopScan()
+            searchTimer?.invalidate()
+            searchTimer = nil
+        }
     }
 
     private func side(of peripheral: CBPeripheral) -> Arm? {
