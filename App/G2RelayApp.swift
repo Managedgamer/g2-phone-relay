@@ -11,6 +11,7 @@ struct G2RelayApp: App {
                 .environmentObject(session.link)
                 .environmentObject(session.keepAlive)
                 .environmentObject(session.weather)
+                .environmentObject(session.pc)
         }
     }
 }

@@ -1,13 +1,17 @@
 // The display session and the HUD, the phone-side twin of g2/glasses.py and
-// apps/hud.py. Log in on each arm, keep the heartbeats going, show the HUD page,
-// update only the lines that changed, and rebuild the page whenever the glasses
-// drop it. Everything runs on the main queue.
+// apps/hud.py, plus the handover to the PC (g2/relay.py).
+//
+// The phone always owns the link: logins, and the heartbeats every 5 s that keep
+// whatever is on the lens alive (our HUD page, the PC's page, or Even's navigation
+// screen the PC opened). When a PC app runs with --relay, the PC takes the display
+// and sends the payloads; the phone frames them and forwards everything the
+// glasses say. When the PC goes away, the phone's own HUD comes back.
 //
 // Measured on the glasses (2026-12-01, tools/link_tests.py on the PC):
-//  - without heartbeats the glasses close our page after ~15 s, so we send them
-//    every 5 s and re-create the page if it is ever gone;
+//  - without heartbeats the glasses close the page after ~15 s;
 //  - the right arm alone was unstable, so we connect and log in on both.
 
+import CoreLocation
 import Foundation
 
 final class Session: ObservableObject {
@@ -15,18 +19,23 @@ final class Session: ObservableObject {
     @Published private(set) var status = "Waiting for the glasses"
     @Published private(set) var battery: Int?
     @Published private(set) var logLines: [String] = []
+    @Published private(set) var remote = false  // the PC has the display
 
     let link = GlassesLink()
     let keepAlive = KeepAlive()
     let weather = WeatherService()
+    let pc = PCLink()
     var use24Hour: Bool { UserDefaults.standard.bool(forKey: "clock24") }
+    var pcCode: String { UserDefaults.standard.string(forKey: "pcCode") ?? "" }
 
     private var magic = 0
     private var waiters: [String: ([UInt8]?) -> Void] = [:]
     private var loggedIn: Set<Arm> = []
     private var starting = false
     private var sessionReady = false
-    private var pageState = PageState.none
+    private var display = DisplayState()
+    private var hud = HudPage.none
+    private var hudPausedUntil = Date.distantPast
     private var shown: [Int: String] = [:]
     private var full = true
     private var infoIndex = 0
@@ -35,7 +44,7 @@ final class Session: ObservableObject {
     private var tick = 0
     private var timer: Timer?
 
-    private enum PageState { case none, creating, shown }
+    private enum HudPage { case none, creating, shown }
 
     static let clock = TextBox(
         id: 1, name: "clock", x: 8, y: 4, width: 420, height: 32, captureEvents: true)
@@ -47,11 +56,16 @@ final class Session: ObservableObject {
         link.log = { [weak self] in self?.log($0) }
         keepAlive.log = { [weak self] in self?.log($0) }
         weather.log = { [weak self] in self?.log($0) }
+        pc.log = { [weak self] in self?.log($0) }
         link.onFrame = { [weak self] in self?.handle($0) }
         link.onArmReady = { [weak self] in self?.armReady($0) }
         link.onArmLost = { [weak self] in self?.armLost($0) }
-        keepAlive.onLocation = { [weak self] location in self?.weather.update(for: location) }
+        keepAlive.onLocation = { [weak self] in self?.locationChanged($0) }
+        pc.onOpen = { [weak self] in self?.sayHello() }
+        pc.onMessage = { [weak self] in self?.fromPC($0) }
+        pc.onClose = { [weak self] in self?.pcGone() }
         keepAlive.start()
+        pc.start()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             self?.everySecond()
         }
@@ -67,7 +81,8 @@ final class Session: ObservableObject {
     func forgetGlasses() {
         loggedIn.removeAll()
         sessionReady = false
-        pageState = .none
+        hud = .none
+        display = DisplayState()
         link.forgetAndRescan()
     }
 
@@ -81,13 +96,13 @@ final class Session: ObservableObject {
                 loggedIn.removeAll()
                 startSession()
             } else {
-                login(.left) {}
+                login(.left) { [weak self] in self?.reportState() }
             }
             return
         }
         // Give the other arm a moment to connect too, then start.
-        DispatchQueue.main.asyncAfter(deadline: .now() + (arm == .right ? 3 : 0.5)) { [weak self] in
-            self?.startSession()
+        DispatchQueue.main.asyncAfter(deadline: .now() + (arm == .right ? 3 : 0.5)) {
+            [weak self] in self?.startSession()
         }
     }
 
@@ -95,9 +110,11 @@ final class Session: ObservableObject {
         loggedIn.remove(arm)
         if arm == .right {
             sessionReady = false
-            pageState = .none
+            hud = .none
+            display = DisplayState()  // after a reconnect the glasses start fresh
             status = "Right arm lost; reconnecting"
         }
+        reportState()
     }
 
     private func startSession() {
@@ -117,9 +134,10 @@ final class Session: ObservableObject {
                         self.log("App launch: \(reply == nil ? "no reply" : "ok")")
                         self.starting = false
                         self.sessionReady = true
-                        self.pageState = .none
-                        self.status = "Connected"
+                        self.hud = .none
+                        self.status = self.remote ? "Connected; the PC has the display" : "Connected"
                         self.requestStatus()
+                        self.reportState()
                     }
                 }
             }
@@ -147,9 +165,13 @@ final class Session: ObservableObject {
     private func everySecond() {
         tick += 1
         guard sessionReady else { return }
-        // Heartbeats every 5 s: the page's at 0, the device ones 2-3 s later.
-        if tick % 5 == 0, pageState == .shown {
-            send(.right, Service.evenHub, Messages.evenHubHeartbeat(nextMagic()), flag: Flag.app)
+        // Heartbeats every 5 s for whatever is on the lens, whoever put it there.
+        if tick % 5 == 0 {
+            if display.navActive {
+                send(.right, Service.navigation, Messages.navCommand(0, nextMagic()), flag: Flag.app)
+            } else if display.pageExists {
+                send(.right, Service.evenHub, Messages.evenHubHeartbeat(nextMagic()), flag: Flag.app)
+            }
         }
         if tick % 5 == 2 || tick % 5 == 3 {
             let arm: Arm = tick % 5 == 2 ? .right : .left
@@ -169,8 +191,9 @@ final class Session: ObservableObject {
 
     private func texts(now: Date) -> [Int: String] {
         let time = formatTime(now)
-        let clock = full ? "\(time)   \(now.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day()))" : time
-        let statusText = full ? battery.map { "\($0)%" } ?? "--%" : " "
+        let date = now.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
+        let clock = full ? "\(time)   \(date)" : time
+        let statusText = full ? (battery.map { "\($0)%" } ?? "--%") : " "
         var info = " "
         if Date() < toastUntil {
             info = toast
@@ -191,24 +214,38 @@ final class Session: ObservableObject {
     }
 
     private func render() {
+        if remote {
+            lines = ["The PC has the display", "", ""]
+            return
+        }
         let now = texts(now: Date())
         lines = [now[1] ?? "", now[2] ?? "", now[3] ?? ""]
-        switch pageState {
+        guard Date() >= hudPausedUntil else { return }  // just after the PC left
+        switch hud {
         case .creating:
             return
         case .none:
-            pageState = .creating
+            if display.navActive {
+                // The PC left Even's navigation screen up and hasn't come back: close it.
+                send(.right, Service.navigation, Messages.navCommand(12, nextMagic()), flag: Flag.app)
+                hudPausedUntil = Date().addingTimeInterval(1)
+                return
+            }
+            hud = .creating
             var boxes = [Self.clock, Self.statusBox, Self.info]
             for i in boxes.indices { boxes[i].content = now[boxes[i].id] ?? " " }
-            let payload = Messages.createPage(nextMagic(), boxes)
+            // A page already on the lens (the PC's, say) is rebuilt; otherwise created.
+            let payload =
+                display.pageExists
+                ? Messages.rebuildPage(nextMagic(), boxes) : Messages.createPage(nextMagic(), boxes)
             request(.right, Service.evenHub, payload, flag: Flag.app, wait: 3) { [weak self] reply in
-                guard let self else { return }
+                guard let self, self.hud == .creating else { return }
                 if reply != nil {
-                    self.pageState = .shown
+                    self.hud = .shown
                     self.shown = now
                     self.log("HUD page shown")
                 } else {
-                    self.pageState = .none  // try again on a later tick
+                    self.hud = .none  // try again on a later tick
                     self.log("HUD page not acknowledged; retrying")
                 }
             }
@@ -226,7 +263,7 @@ final class Session: ObservableObject {
     private func handleEvent(_ event: InputEvent) {
         log("Event: \(event.type)\(event.source.map { " (\($0))" } ?? "")")
         if InputEvent.pageGone.contains(event.type) {
-            pageState = .none  // the glasses closed our page: build it again
+            hud = .none  // the glasses closed our page: build it again
             return
         }
         switch event.type {
@@ -239,7 +276,7 @@ final class Session: ObservableObject {
         case "click":
             full.toggle()
         case "double_click":
-            toast = "Phone link OK"
+            toast = pc.isOpen ? "Phone link OK, PC reachable" : "Phone link OK"
             toastUntil = Date().addingTimeInterval(3)
         default:
             break
@@ -250,11 +287,19 @@ final class Session: ObservableObject {
     // MARK: - Incoming messages
 
     private func handle(_ frame: Frame) {
+        display.noteIncoming(frame)
+        if remote {
+            pc.send([
+                "t": "frame", "arm": frame.arm.rawValue, "svc": Int(frame.service),
+                "flag": Int(frame.flag), "p": Data(frame.payload).base64EncodedString(),
+                "ok": frame.crcOK,
+            ])
+        }
         let (command, magic) = Messages.header(frame.payload)
         if frame.service == Service.evenHub, command == 2,
             let event = Messages.parseInputEvent(frame.payload)
         {
-            handleEvent(event)
+            if !remote { handleEvent(event) }
             return
         }
         if frame.service == Service.settings, let status = Messages.parseStatus(frame.payload) {
@@ -265,14 +310,81 @@ final class Session: ObservableObject {
         }
     }
 
-    // MARK: - Sending
+    // MARK: - The PC (g2/relay.py)
+
+    private func stateMessage(_ kind: String) -> [String: Any] {
+        [
+            "t": kind, "ready": sessionReady,
+            "arms": ["L": loggedIn.contains(.left), "R": loggedIn.contains(.right)],
+            "page": display.pageExists, "nav": display.navActive, "version": "0.2",
+        ]
+    }
+
+    private func sayHello() {
+        var hello = stateMessage("hello")
+        hello["code"] = pcCode
+        pc.send(hello)
+    }
+
+    private func reportState() {
+        if remote { pc.send(stateMessage("state")) }
+    }
+
+    private func fromPC(_ message: [String: Any]) {
+        switch message["t"] as? String {
+        case "welcome":
+            remote = true
+            hud = .none
+            pc.markWelcome()
+            status = "Connected; the PC has the display"
+            log("The PC took the display")
+            pc.send(stateMessage("state"))
+        case "denied":
+            pc.markDenied(message["why"] as? String ?? "refused")
+        case "send":
+            guard remote, let armText = message["arm"] as? String, let arm = Arm(rawValue: armText),
+                let service = message["svc"] as? Int, let text = message["p"] as? String,
+                let data = Data(base64Encoded: text)
+            else { return }
+            let payload = [UInt8](data)
+            display.noteOutgoing(service: UInt8(service), payload: payload)
+            link.send(arm, service: UInt8(service), payload: payload, flag: UInt8(message["flag"] as? Int ?? 0))
+        case "bye":
+            pcGone()
+        default:
+            break
+        }
+    }
+
+    private func pcGone() {
+        guard remote else { return }
+        remote = false
+        hud = .none
+        // Give a PC that is only blinking (Wi-Fi to mobile data) a moment to come back.
+        hudPausedUntil = Date().addingTimeInterval(display.navActive ? 60 : 5)
+        status = sessionReady ? "Connected" : status
+        log("The PC let go of the display")
+    }
+
+    private func locationChanged(_ location: CLLocation) {
+        weather.update(for: location)
+        guard remote else { return }
+        pc.send([
+            "t": "gps", "lat": location.coordinate.latitude, "lon": location.coordinate.longitude,
+            "acc": location.horizontalAccuracy, "course": location.course,
+            "speed": location.speed, "time": location.timestamp.timeIntervalSince1970,
+        ])
+    }
+
+    // MARK: - Sending (the phone's own messages use magic 1-63; the PC uses 64-127)
 
     private func nextMagic() -> Int {
-        magic = magic % 127 + 1  // 1...127 keeps it one byte on the wire
+        magic = magic % 63 + 1
         return magic
     }
 
     private func send(_ arm: Arm, _ service: UInt8, _ payload: [UInt8], flag: UInt8 = Flag.plain) {
+        display.noteOutgoing(service: service, payload: payload)
         link.send(arm, service: service, payload: payload, flag: flag)
     }
 

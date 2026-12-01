@@ -152,6 +152,13 @@ enum Messages {
         Proto().varint(1, 12).varint(2, magic).message(14, Proto()).bytes
     }
 
+    // ---- 0x08 Even's navigation screen (the PC drives it; the phone keeps it alive) ----
+
+    /// Heartbeat (0), start (5) or exit (12): no body, plus the empty field 3 Even's app sends.
+    static func navCommand(_ command: Int, _ magic: Int) -> [UInt8] {
+        Proto().varint(1, command, always: true).varint(2, magic).message(3, Proto()).bytes
+    }
+
     // ---- Parsing ----
 
     /// (command, magic) of any payload; either can be nil.
