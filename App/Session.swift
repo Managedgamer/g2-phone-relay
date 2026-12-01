@@ -25,6 +25,7 @@ final class Session: ObservableObject {
     let keepAlive = KeepAlive()
     let weather = WeatherService()
     let pc = PCLink()
+    let calls = CallWatcher()
     var use24Hour: Bool { UserDefaults.standard.bool(forKey: "clock24") }
     var pcCode: String { UserDefaults.standard.string(forKey: "pcCode") ?? "" }
 
@@ -64,6 +65,8 @@ final class Session: ObservableObject {
         pc.onOpen = { [weak self] in self?.sayHello() }
         pc.onMessage = { [weak self] in self?.fromPC($0) }
         pc.onClose = { [weak self] in self?.pcGone() }
+        calls.onRinging = { [weak self] in self?.callRinging() }
+        calls.onOver = { [weak self] in self?.callOver() }
         keepAlive.start()
         pc.start()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
@@ -364,6 +367,28 @@ final class Session: ObservableObject {
         hudPausedUntil = Date().addingTimeInterval(display.navActive ? 60 : 5)
         status = sessionReady ? "Connected" : status
         log("The PC let go of the display")
+    }
+
+    // MARK: - Calls (iOS says a call is ringing, never who it is)
+
+    private func callRinging() {
+        log("Incoming call")
+        if remote {
+            pc.send(["t": "notify", "kind": "call", "title": "Incoming call", "text": "Answer on your phone"])
+        } else {
+            toast = "Incoming call"
+            toastUntil = Date().addingTimeInterval(45)
+            render()
+        }
+    }
+
+    private func callOver() {
+        if remote {
+            pc.send(["t": "notify", "kind": "call_over", "title": "", "text": ""])
+        } else if toast == "Incoming call" {
+            toastUntil = .distantPast
+            render()
+        }
     }
 
     private func locationChanged(_ location: CLLocation) {
