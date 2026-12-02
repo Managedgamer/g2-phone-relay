@@ -54,10 +54,10 @@ enum Ring {
         }
         guard status == 0 else { return false }  // otherwise a plain request
         switch module {
-        case 1:  // system: pairAuth (data exactly 01), deviceStatus, deviceInfo
+        case 1:  // system: pairAuth (data exactly 01), deviceStatus, deviceInfo, wearStatus
             guard cmd == 0 else { return false }
             if sub == 0x08 { return data == [0x01] }
-            return (sub == 0x01 || sub == 0x02) && data.isEmpty
+            return [0x01, 0x02, 0x03].contains(sub) && data.isEmpty
         case 2:  // health: the "daily" reads of HR, SpO2, HRV, activity and sleep
             return sub == 0x01 && [1, 2, 4, 5, 6].contains(cmd) && data.isEmpty
         default:

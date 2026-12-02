@@ -20,6 +20,7 @@ final class RingTests: XCTestCase {
             "00 97 19 53 F9 64 01 64 01 00 00 00 08 0D 00 3F 01 01",  // pairAuth
             "00 FE CE D5 C2 64 01 64 02 00 00 00 01 0C 00 AA B0",  // deviceStatus
             "00 A6 D9 CC 13 64 01 64 02 00 00 00 02 0C 00 FA E9",  // deviceInfo
+            "00 6E 2B C4 5C 64 01 64 02 00 00 00 03 0C 00 CA DE",  // wearStatus
             "00 6F 38 CB 2B 64 02 64 02 00 00 01 01 0C 00 6B 0E",  // HR daily
             "00 65 33 3E 34 64 02 64 02 00 00 02 01 0C 00 B7 95",  // SpO2 daily
             "00 C2 64 7A 1F 64 02 64 02 00 00 04 01 0C 00 2E B2",  // HRV daily
