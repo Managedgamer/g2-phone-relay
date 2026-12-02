@@ -54,6 +54,19 @@ final class RingTests: XCTestCase {
         }
     }
 
+    func testHealthAcksPassButNoOtherSets() {
+        // packetAck for a heart-rate push (serial 7), built by g2/ring.py.
+        let ack = "00 22 24 FC 9C 64 01 64 09 00 01 00 7E 16 00 3A D9 02 01 01 00 07 00 00 00 00 00"
+        XCTAssertTrue(Ring.isAllowed(bytes(ack)))
+        // The same shape for a system push, or with a non-zero tail: refused.
+        let systemAck: [UInt8] =
+            [0x64, 1, 0x64, 9, 0, 1, 0, 0x7E, 22, 0, 0, 0, 1, 0, 1, 0, 7, 0, 0, 0, 0, 0]
+        XCTAssertFalse(Ring.isAllowed(frame(systemAck)))
+        let oddTail: [UInt8] =
+            [0x64, 1, 0x64, 9, 0, 1, 0, 0x7E, 22, 0, 0, 0, 2, 1, 1, 0, 7, 0, 0, 0, 0, 1]
+        XCTAssertFalse(Ring.isAllowed(frame(oddTail)))
+    }
+
     func testDamagedOrOddFramesAreRefused() {
         var damaged = bytes("00 FE CE D5 C2 64 01 64 02 00 00 00 01 0C 00 AA B0")
         damaged[16] ^= 1

@@ -3,8 +3,12 @@
 // replies (g2/ring.py); the phone only passes them on, and refuses anything that
 // isn't a read-only request on this short list.
 //
+// Also allowed (the user's decision 2026-12-01): packetAck for a health push, so
+// the ring sends its next batch (full history and sleep). Those records then
+// won't reach Even's app if it's switched back on.
+//
 // NEVER sent, whatever the PC asks: systemTime (a clock change can FORMAT the
-// ring's health data), packetAck (hides records from Even's app), advStart,
+// ring's health data), packetAck for anything but a health push, advStart,
 // setAlgoKey, nvRecover, powerControl, pairDelete, removeRingNotify, touchSwitch,
 // settings writes, anything on channel 1 (BAE80010) or the firmware-update service.
 //
@@ -38,12 +42,17 @@ enum Ring {
             UInt32(fragment[1]) | UInt32(fragment[2]) << 8 | UInt32(fragment[3]) << 16
             | UInt32(fragment[4]) << 24
         guard crc32cMSB(message) == stated else { return false }
-        guard message[0] == 0x64, message[2] == 0x64, message[5] == 0 else { return false }  // a plain request
+        guard message[0] == 0x64, message[2] == 0x64 else { return false }
         guard Int(message[8]) | Int(message[9]) << 8 == message.count else { return false }
         let module = message[1]
+        let status = message[5]
         let cmd = message[6]
         let sub = message[7]
         let data = Array(message[header...])
+        if status == 1 {  // "set": only packetAck for a health push
+            return isHealthAck(module: module, cmd: cmd, sub: sub, data: data)
+        }
+        guard status == 0 else { return false }  // otherwise a plain request
         switch module {
         case 1:  // system: pairAuth (data exactly 01), deviceStatus, deviceInfo
             guard cmd == 0 else { return false }
@@ -54,5 +63,13 @@ enum Ring {
         default:
             return false
         }
+    }
+
+    /// packetAck (system 00/7E) for a health push: [02][cmd][01][00][serial u16][00 00 00 00].
+    static func isHealthAck(module: UInt8, cmd: UInt8, sub: UInt8, data: [UInt8]) -> Bool {
+        guard module == 1, cmd == 0, sub == 0x7E, data.count == 10 else { return false }
+        guard data[0] == 2, [1, 2, 4, 5, 6].contains(data[1]) else { return false }
+        guard data[2] == 1, data[3] == 0 else { return false }
+        return data[6..<10].allSatisfy { $0 == 0 }
     }
 }
