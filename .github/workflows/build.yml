@@ -1,10 +1,16 @@
 # Test the protocol code, then build an unsigned .ipa on a free GitHub macOS runner.
-# Download the "G2Relay-ipa" artifact and install it with Sideloadly (free Apple ID).
+# Each push to main is published as a GitHub release plus a SideStore source:
+#   https://github.com/Managedgamer/g2-phone-relay/releases/latest/download/source.json
+# so SideStore on the phone shows "Update". The "G2Relay-ipa" artifact is kept
+# for installing with Sideloadly instead.
 name: Build
 
 on:
   push:
   workflow_dispatch:
+
+permissions:
+  contents: write  # publish releases
 
 jobs:
   build:
@@ -25,7 +31,8 @@ jobs:
         run: |
           if ! xcodebuild -project G2Relay.xcodeproj -target G2Relay -configuration Release \
             -sdk iphoneos CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" build > build.log 2>&1; then
+            CODE_SIGN_IDENTITY="" CURRENT_PROJECT_VERSION=${{ github.run_number }} \
+            build > build.log 2>&1; then
             grep -E "error:" build.log | sort -u | head -80
             tail -n 30 build.log
             exit 1
@@ -44,3 +51,17 @@ jobs:
           name: G2Relay-ipa
           path: G2Relay.ipa
           retention-days: 30
+
+      - name: Publish for SideStore (pushes to main only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: ${{ github.event.head_commit.message }}
+          TAG: build-${{ github.run_number }}
+        run: |
+          python3 tools/make_source.py build/Release-iphoneos/G2Relay.app G2Relay.ipa \
+            "$GITHUB_REPOSITORY" "$TAG" "$NOTES"
+          VERSION=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" \
+            build/Release-iphoneos/G2Relay.app/Info.plist)
+          gh release create "$TAG" G2Relay.ipa source.json --target "$GITHUB_SHA" \
+            --title "G2 Relay $VERSION (build ${{ github.run_number }})" --notes "$NOTES" --latest

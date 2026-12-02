@@ -1,5 +1,5 @@
 # XcodeGen recipe for the iPhone app. GitHub Actions turns it into an Xcode
-# project and builds an unsigned .ipa; Sideloadly signs it with a free Apple ID.
+# project and builds an unsigned .ipa; SideStore (or Sideloadly) signs it with a free Apple ID.
 name: G2Relay
 options:
   deploymentTarget:
