@@ -28,6 +28,13 @@ final class GoldenTests: XCTestCase {
         XCTAssertEqual(Messages.appLaunch(6).hex, "08021006220a1a081206120408001000")
     }
 
+    func testNotificationPopups() {  // g2/messages.py notification_settings, 2026-12-02
+        XCTAssertEqual(
+            Messages.notificationSettings(42, autoDisplay: false).hex, "0801102a1a0408011805")
+        XCTAssertEqual(
+            Messages.notificationSettings(42, autoDisplay: true).hex, "0801102a1a06080110011805")
+    }
+
     func testPages() {
         let page =
             "6808031a2a0808100418a403202048015205636c6f636b5801621431323a343120414d2020205475652044"

@@ -7,6 +7,7 @@ import Foundation
 
 enum Service {
     static let dashboard: UInt8 = 0x01
+    static let notification: UInt8 = 0x04  // the glasses' own iPhone notification pop-ups
     static let navigation: UInt8 = 0x08
     static let settings: UInt8 = 0x09
     static let device: UInt8 = 0x80  // auth, heartbeat, time. DANGEROUS: only the builders below.
@@ -89,6 +90,19 @@ enum Messages {
             timestamp ?? Int(now.timeIntervalSince1970) + TimeZone.current.secondsFromGMT(for: now)
         let body = Proto().varint(1, stamp).varint(2, 0)
         return Proto().varint(1, 128).varint(2, magic).message(128, body).bytes
+    }
+
+    // ---- 0x04 the glasses' own notification pop-ups (from iOS) ----
+
+    /// NOTIFICATION_CTRL: {3: {1 on, 2 pop up, 3 seconds, 5 do-not-disturb}}. The PC
+    /// turns the pop-ups off while its own banners run; the phone turns them back on.
+    static func notificationSettings(
+        _ magic: Int, enabled: Bool = true, autoDisplay: Bool = true, seconds: Int = 5,
+        doNotDisturb: Bool = false
+    ) -> [UInt8] {
+        let body = Proto().bool(1, enabled).bool(2, autoDisplay).varint(3, seconds)
+            .bool(5, doNotDisturb)
+        return Proto().varint(1, 1).varint(2, magic).message(3, body).bytes
     }
 
     // ---- 0x09 settings ----

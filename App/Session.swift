@@ -28,6 +28,7 @@ final class Session: ObservableObject {
     let pc = PCLink()
     let calls = CallWatcher()
     let ringLink = RingLink()  // the R1 ring's own link (battery, health), driven by the PC
+    let replies = ReplySender()  // replies to texts, sent by the user's Shortcut
     var use24Hour: Bool { UserDefaults.standard.bool(forKey: "clock24") }
     var pcCode: String { UserDefaults.standard.string(forKey: "pcCode") ?? "" }
 
@@ -73,6 +74,8 @@ final class Session: ObservableObject {
         ringLink.onData = { [weak self] in self?.forwardRing($0) }
         calls.onRinging = { [weak self] in self?.callRinging() }
         calls.onOver = { [weak self] in self?.callOver() }
+        replies.log = { [weak self] in self?.log($0) }
+        replies.askPermission()
         keepAlive.start()
         pc.start()
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
@@ -332,7 +335,7 @@ final class Session: ObservableObject {
         [
             "t": kind, "ready": sessionReady,
             "arms": ["L": loggedIn.contains(.left), "R": loggedIn.contains(.right)],
-            "page": display.pageExists, "nav": display.navActive, "version": "0.6",
+            "page": display.pageExists, "nav": display.navActive, "version": "0.7",
             "ring": ringLink.state,
         ]
     }
@@ -370,6 +373,13 @@ final class Session: ObservableObject {
             pcGone()
         case "gps_mode":  // precise GPS while the PC runs a driving trip
             if remote { keepAlive.setPrecise(message["fine"] as? Bool ?? false) }
+        case "reply":  // a reply to a text, said on the glasses: the Shortcut sends it
+            guard remote, let to = message["to"] as? String, let text = message["text"] as? String,
+                !to.isEmpty, !text.isEmpty
+            else { return }
+            replies.post(to: to, text: text) { [weak self] ok, why in
+                self?.pc.send(["t": "reply_status", "ok": ok, "why": why])
+            }
         case "ring_connect":  // the PC wants the ring's battery and health readings
             if remote { ringLink.start() }
         case "ring_disconnect":
@@ -403,6 +413,11 @@ final class Session: ObservableObject {
         remote = false
         ringLink.stop()  // the PC reads the ring; nobody to pass its replies to now
         keepAlive.setPrecise(false)  // no trip without the PC: back to battery-friendly GPS
+        // The PC may have switched the glasses' own notification pop-ups off (its own
+        // banners replace them); without the PC, Even's pop-ups are the only ones.
+        if sessionReady {
+            send(.right, Service.notification, Messages.notificationSettings(nextMagic()), flag: Flag.app)
+        }
         hud = .none
         // Give a PC that is only blinking (Wi-Fi to mobile data) a moment to come back.
         hudPausedUntil = Date().addingTimeInterval(display.navActive ? 60 : 5)
