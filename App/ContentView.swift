@@ -21,6 +21,7 @@ struct ContentView: View {
                     row("Right arm", link.armState[.right] ?? "?")
                     row("Battery", session.battery.map { "\($0)%" } ?? "--")
                     row("Keep-alive", keepAlive.state)
+                    row("R1 ring", session.ringStatus)
                 }
                 Section("On the lens") {
                     ForEach(Array(session.lines.enumerated()), id: \.offset) { _, line in

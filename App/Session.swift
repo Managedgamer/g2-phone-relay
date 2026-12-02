@@ -20,12 +20,14 @@ final class Session: ObservableObject {
     @Published private(set) var battery: Int?
     @Published private(set) var logLines: [String] = []
     @Published private(set) var remote = false  // the PC has the display
+    @Published private(set) var ringStatus = "off"
 
     let link = GlassesLink()
     let keepAlive = KeepAlive()
     let weather = WeatherService()
     let pc = PCLink()
     let calls = CallWatcher()
+    let ringLink = RingLink()  // the R1 ring's own link (battery, health), driven by the PC
     var use24Hour: Bool { UserDefaults.standard.bool(forKey: "clock24") }
     var pcCode: String { UserDefaults.standard.string(forKey: "pcCode") ?? "" }
 
@@ -66,6 +68,9 @@ final class Session: ObservableObject {
         pc.onOpen = { [weak self] in self?.sayHello() }
         pc.onMessage = { [weak self] in self?.fromPC($0) }
         pc.onClose = { [weak self] in self?.pcGone() }
+        ringLink.log = { [weak self] in self?.log($0) }
+        ringLink.onState = { [weak self] state, detail in self?.ringChanged(state, detail) }
+        ringLink.onData = { [weak self] in self?.forwardRing($0) }
         calls.onRinging = { [weak self] in self?.callRinging() }
         calls.onOver = { [weak self] in self?.callOver() }
         keepAlive.start()
@@ -327,7 +332,8 @@ final class Session: ObservableObject {
         [
             "t": kind, "ready": sessionReady,
             "arms": ["L": loggedIn.contains(.left), "R": loggedIn.contains(.right)],
-            "page": display.pageExists, "nav": display.navActive, "version": "0.4",
+            "page": display.pageExists, "nav": display.navActive, "version": "0.5",
+            "ring": ringLink.state,
         ]
     }
 
@@ -362,14 +368,38 @@ final class Session: ObservableObject {
             link.send(arm, service: UInt8(service), payload: payload, flag: UInt8(message["flag"] as? Int ?? 0))
         case "bye":
             pcGone()
+        case "ring_connect":  // the PC wants the ring's battery and health readings
+            if remote { ringLink.start() }
+        case "ring_disconnect":
+            ringLink.stop()
+        case "ring_send":  // a request for the ring; RingLink refuses anything not allowed
+            guard remote, let text = message["p"] as? String, let data = Data(base64Encoded: text)
+            else { return }
+            if let problem = ringLink.send([UInt8](data)) {
+                log("Ring request not sent: \(problem)")
+                pc.send(["t": "ring_refused", "why": problem])
+            }
         default:
             break
         }
     }
 
+    // MARK: - The R1 ring (only while the PC asks for it, for now)
+
+    private func ringChanged(_ state: String, _ detail: String) {
+        ringStatus = detail.isEmpty ? state : "\(state): \(detail)"
+        if remote { pc.send(["t": "ring_state", "state": state, "detail": detail]) }
+    }
+
+    private func forwardRing(_ data: [UInt8]) {
+        guard remote else { return }
+        pc.send(["t": "ring", "p": Data(data).base64EncodedString()])
+    }
+
     private func pcGone() {
         guard remote else { return }
         remote = false
+        ringLink.stop()  // the PC reads the ring; nobody to pass its replies to now
         hud = .none
         // Give a PC that is only blinking (Wi-Fi to mobile data) a moment to come back.
         hudPausedUntil = Date().addingTimeInterval(display.navActive ? 60 : 5)
