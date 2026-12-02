@@ -45,6 +45,15 @@ final class KeepAlive: NSObject, ObservableObject, CLLocationManagerDelegate {
         }
     }
 
+    /// Precise GPS while the PC runs a driving trip: every fix, navigation accuracy.
+    /// Otherwise the battery-friendly 100 m setting the keep-alive needs.
+    func setPrecise(_ precise: Bool) {
+        manager.desiredAccuracy = precise ? kCLLocationAccuracyBestForNavigation : kCLLocationAccuracyHundredMeters
+        manager.distanceFilter = precise ? kCLDistanceFilterNone : 100
+        manager.activityType = precise ? .automotiveNavigation : .other
+        log(precise ? "GPS: precise (navigation)" : "GPS: battery saver")
+    }
+
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         begin()
     }

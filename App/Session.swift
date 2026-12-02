@@ -332,7 +332,7 @@ final class Session: ObservableObject {
         [
             "t": kind, "ready": sessionReady,
             "arms": ["L": loggedIn.contains(.left), "R": loggedIn.contains(.right)],
-            "page": display.pageExists, "nav": display.navActive, "version": "0.5",
+            "page": display.pageExists, "nav": display.navActive, "version": "0.6",
             "ring": ringLink.state,
         ]
     }
@@ -368,6 +368,8 @@ final class Session: ObservableObject {
             link.send(arm, service: UInt8(service), payload: payload, flag: UInt8(message["flag"] as? Int ?? 0))
         case "bye":
             pcGone()
+        case "gps_mode":  // precise GPS while the PC runs a driving trip
+            if remote { keepAlive.setPrecise(message["fine"] as? Bool ?? false) }
         case "ring_connect":  // the PC wants the ring's battery and health readings
             if remote { ringLink.start() }
         case "ring_disconnect":
@@ -400,6 +402,7 @@ final class Session: ObservableObject {
         guard remote else { return }
         remote = false
         ringLink.stop()  // the PC reads the ring; nobody to pass its replies to now
+        keepAlive.setPrecise(false)  // no trip without the PC: back to battery-friendly GPS
         hud = .none
         // Give a PC that is only blinking (Wi-Fi to mobile data) a moment to come back.
         hudPausedUntil = Date().addingTimeInterval(display.navActive ? 60 : 5)
